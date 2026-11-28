@@ -296,15 +296,22 @@ function studentForFingerprint(student) {
 
     const copy = Object.assign({}, student);
     delete copy.__autoComment;
+    delete copy.__autoBehavior;
 
     if (student && student.__behavior) {
 
         const flags = student.__autoComment || {};
+        const ratingFlags = student.__autoBehavior || {};
 
         copy.__behavior = Object.assign({}, student.__behavior);
 
         if (flags.teacher) delete copy.__behavior["Class Teacher's Comment"];
         if (flags.principal) delete copy.__behavior["Principal's Comment"];
+
+        /* Automatic behavioural ratings never change a report's fingerprint. */
+        Object.keys(ratingFlags).forEach(function (trait) {
+            if (ratingFlags[trait]) delete copy.__behavior[trait];
+        });
 
     }
 
@@ -315,6 +322,7 @@ function studentForFingerprint(student) {
 function reportSettingsForFingerprint() {
     const copy = Object.assign({}, reportSettings);
     delete copy.commentBank;
+    delete copy.autoBehavior;
     /* Changing the report outlook must not make reports count as new. */
     delete copy.reportTemplate;
     /* Nor must editing the promotion rules (the promotion note on the
@@ -1961,6 +1969,7 @@ document.addEventListener(
         initializePromotionSection();
 
         initializeOnlineScoreEntry();
+        initializeDatabaseReportLoader();
         initializeOnlineClassList();
         initializeMarkingSettingsBlock();
 
@@ -10866,6 +10875,102 @@ function applyAutoCommentsToStudents(list) {
 
     });
 
+    /* Behavioural ratings (1-5, never below 3) are filled in the same pass. */
+    applyAutoBehaviorToStudents(list);
+
+    return touched;
+
+}
+
+/* =========================================================
+   AUTOMATIC BEHAVIOURAL RATINGS
+
+   Blank trait ratings (Cognitive, Affective and Psychomotor domains,
+   scale 1-5) are filled from the student's AVERAGE grade, exactly like
+   the automatic comments. A student is never rated below
+   AUTO_BEHAVIOR_MIN (3). The value for each trait is fixed (derived
+   from Adm No / name / trait), so regenerating never changes it, and
+   students of the same grade do not all get the identical row.
+   Ratings typed by a teacher always win. Attendance is not a rating
+   (it is filled from the saved attendance), so it is never touched.
+   ========================================================= */
+const AUTO_BEHAVIOR_MIN = 3;
+const AUTO_BEHAVIOR_MAX = 5;
+
+/* Possible ratings per overall grade. Repeats make a value more likely. */
+const AUTO_BEHAVIOR_POOL = {
+    A: [5, 5, 5, 5, 4],
+    B: [5, 4, 4, 4, 4],
+    C: [4, 4, 4, 3, 3],
+    D: [4, 3, 3, 3, 3],
+    E: [3, 3, 3, 3, 3],
+    F: [3, 3, 3, 3, 3]
+};
+
+function autoBehaviorEnabled() {
+    const saved = reportSettings && reportSettings.autoBehavior;
+    return !(saved && saved.enabled === false);
+}
+
+function autoBehaviorRating(student, trait, grade) {
+
+    const pool = AUTO_BEHAVIOR_POOL[grade] || AUTO_BEHAVIOR_POOL.F;
+
+    const seed =
+        String(student["Admission No"] ?? "").trim() + "|" +
+        cleanStudentName(student["Student Name"]) + "|" + trait;
+
+    const value = pool[parseInt(simpleHash(seed), 16) % pool.length];
+
+    return Math.min(AUTO_BEHAVIOR_MAX, Math.max(AUTO_BEHAVIOR_MIN, value));
+
+}
+
+/* Fills blank ratings (and refreshes ones filled automatically before). */
+function applyAutoBehaviorToStudents(list) {
+
+    let touched = 0;
+
+    (list || []).forEach(function (student) {
+
+        if (!student) return;
+
+        if (!student.__behavior) student.__behavior = {};
+
+        const flags = student.__autoBehavior || {};
+        const enabled = autoBehaviorEnabled() && studentHasAnyScore(student);
+        const grade = enabled ? getGrade(calculateStudentAverage(student)) : "";
+        let changed = false;
+
+        behavioralTraits.forEach(function (trait) {
+
+            if (trait === "Attendance") return;
+
+            const current = String(student.__behavior[trait] ?? "").trim();
+
+            /* A rating typed by a teacher always wins. */
+            if (current !== "" && !flags[trait]) return;
+
+            if (!enabled) {
+                if (flags[trait]) {
+                    student.__behavior[trait] = "";
+                    flags[trait] = false;
+                }
+                return;
+            }
+
+            student.__behavior[trait] = autoBehaviorRating(student, trait, grade);
+            flags[trait] = true;
+            changed = true;
+
+        });
+
+        student.__autoBehavior = flags;
+
+        if (changed) touched++;
+
+    });
+
     return touched;
 
 }
@@ -10889,6 +10994,11 @@ function createAutoCommentManager() {
         <label>
             <input type="checkbox" id="autoCommentEnabled">
             Fill blank comments automatically
+        </label>
+        <br>
+        <label>
+            <input type="checkbox" id="autoBehaviorEnabled">
+            Fill blank behavioural ratings automatically (1-5, never below ${AUTO_BEHAVIOR_MIN}, based on the student's average)
         </label>
         <details style="margin-top:10px;">
             <summary>Customise the comments</summary>
@@ -11001,6 +11111,19 @@ function createAutoCommentManager() {
 
     enabledBox.checked = draft.enabled;
     showGrade();
+
+    const behaviorBox = document.getElementById("autoBehaviorEnabled");
+
+    behaviorBox.checked = autoBehaviorEnabled();
+
+    behaviorBox.addEventListener("change", function () {
+        reportSettings.autoBehavior = { enabled: behaviorBox.checked };
+        applyAutoBehaviorToStudents(students);
+        saveAppData();
+        statusLabel.textContent = behaviorBox.checked
+            ? "✅ Automatic behavioural ratings are on (never below " + AUTO_BEHAVIOR_MIN + "). Regenerate the reports to see them."
+            : "Automatic behavioural ratings are off. Ratings typed in the sheet are still used.";
+    });
 
     enabledBox.addEventListener("change", function () {
         storeShownGrade();
@@ -13028,6 +13151,305 @@ function onlineScoreLimits() {
         exams: Number(reportSettings.examsMaximum) || 60,
         extras: getExtraAssessments()
     };
+}
+
+/* =========================================================
+   GENERATE REPORTS DIRECTLY FROM THE DATABASE (no Excel upload)
+
+   Everything a report needs is already saved online: the class list
+   (Step 1A) and every subject's scores (Step 1B uploads or the website
+   score sheet), plus attendance. This builds the same student records the
+   completed Excel template would give, for the Class + Session + Term
+   selected in Step 1A, and loads them into Step 3 so Generate Student,
+   Generate All, Master Sheet and Publish work exactly as before.
+
+   - Position is worked out here (ties share a position).
+   - Blank comments and behavioural ratings are filled automatically
+     (ratings never below 3). The database holds no typed comments or
+     ratings, so to use those, upload the completed template instead.
+   - Students with no score in any subject are left out.
+   ========================================================= */
+
+function initializeDatabaseReportLoader() {
+
+    if (document.getElementById("dbReportLoadButton")) return;
+    if (!elementExists(excelFileInput)) return;
+
+    const wrap = document.createElement("div");
+    wrap.id = "dbReportLoadWrap";
+    wrap.style.cssText = "margin:12px 0;padding:10px;border:1px dashed #999;border-radius:8px;";
+    wrap.innerHTML =
+        '<div style="font-weight:bold;margin-bottom:4px;">No Excel upload needed</div>' +
+        '<div style="font-size:13px;margin-bottom:8px;">' +
+        "Scores are already saved online. Choose the Academic Session, Term and Class in Step 1A or 1B, " +
+        "then load them here to generate the reports directly." +
+        "</div>" +
+        '<button type="button" id="dbReportLoadButton">📥 Load Students &amp; Scores from Database</button>' +
+        '<div id="dbReportLoadStatus" role="status" style="font-size:13px;min-height:18px;margin-top:6px;"></div>';
+
+    const anchor = excelFileInput.closest("label") || excelFileInput;
+
+    anchor.insertAdjacentElement("beforebegin", wrap);
+
+    document
+        .getElementById("dbReportLoadButton")
+        .addEventListener("click", loadStudentsFromDatabase);
+
+}
+
+function setDatabaseReportStatus(message, isError) {
+
+    const box = document.getElementById("dbReportLoadStatus");
+
+    if (box) {
+        box.textContent = message || "";
+        box.style.color = isError ? "#b00020" : "#1b5e20";
+    }
+
+}
+
+async function loadStudentsFromDatabase() {
+
+    const button = document.getElementById("dbReportLoadButton");
+
+    try {
+
+        if (!currentUserId) {
+            alert("Please sign in first.");
+            return;
+        }
+
+        const context = getWorkflowContext(true);
+        if (!context) return;
+
+        const className = context.className;
+        const session = context.session;
+        const term = context.term;
+
+        if (staffContext && !canEditClassListFor(className)) {
+            alert("Only the school owner or the form master of " + className + " can generate its reports.");
+            return;
+        }
+
+        if (button) button.disabled = true;
+        setDatabaseReportStatus("⏳ Loading the class list and saved scores for " + contextLabel(context) + "…", false);
+
+        /* Subjects of this class (a staff member's list already holds only their class's subjects). */
+        const subjectList = [];
+
+        (staffContext ? schoolSubjects.slice() : subjectsForClass(className)).forEach(function (name) {
+            const clean = String(name || "").trim();
+            if (clean && subjectList.indexOf(clean) === -1) subjectList.push(clean);
+        });
+
+        if (subjectList.length === 0) {
+            throw new Error("No subjects were found for " + className + ". Add them in School Subjects first.");
+        }
+
+        const roster = await fetchClassRoster(className, session);
+
+        if (rosterFetchFailed) {
+            throw new Error("The saved class list could not be loaded. Please try again.");
+        }
+
+        const saved = await fetchAllSavedSubjectScoresForClass(className, subjectList, session, term);
+
+        /* Who is on the sheet, and each subject's row for each of them (same order). */
+        let base = [];
+        const bySubject = {};
+
+        if (roster.length > 0) {
+
+            base = roster.map(function (student) {
+                return {
+                    admission_no: student.admission_no,
+                    student_name: student.student_name,
+                    gender: student.gender,
+                    house: student.house
+                };
+            });
+
+            subjectList.forEach(function (subject) {
+                bySubject[subject] = mergeRosterWithSavedScores(roster, saved[subject] || []);
+            });
+
+        } else {
+
+            /* No class list: use whoever has saved scores. */
+            const indexByKey = new Map();
+
+            subjectList.forEach(function (subject) {
+                (saved[subject] || []).forEach(function (row) {
+                    const key = computeMatchKey(row.admission_no, row.student_name);
+                    if (indexByKey.has(key)) return;
+                    indexByKey.set(key, base.length);
+                    base.push({
+                        admission_no: String(row.admission_no || "").trim(),
+                        student_name: cleanStudentName(row.student_name),
+                        gender: "",
+                        house: ""
+                    });
+                });
+            });
+
+            subjectList.forEach(function (subject) {
+                const column = new Array(base.length).fill(null);
+                (saved[subject] || []).forEach(function (row) {
+                    const index = indexByKey.get(computeMatchKey(row.admission_no, row.student_name));
+                    if (index !== undefined && column[index] === null) column[index] = row;
+                });
+                bySubject[subject] = column;
+            });
+
+        }
+
+        const hasValue = function (v) { return v !== null && v !== undefined && String(v).trim() !== ""; };
+
+        /* Only subjects somebody actually has a score in. */
+        const activeSubjects = subjectList.filter(function (subject) {
+            return bySubject[subject].some(function (row) {
+                return !!row && (
+                    hasValue(row.first_ca) || hasValue(row.second_ca) || hasValue(row.exams) ||
+                    Object.keys(cleanExtrasObject(row.extras)).length > 0
+                );
+            });
+        });
+
+        if (activeSubjects.length === 0) {
+            throw new Error(
+                "No saved scores were found for " + contextLabel(context) +
+                ". Subject teachers must upload their Step 1B templates (or type scores on the website) first."
+            );
+        }
+
+        const extraList = getExtraAssessments();
+        const cell = function (v) { return hasValue(v) ? v : ""; };
+
+        const allRows = [];
+
+        base.forEach(function (student, index) {
+
+            if (!student.student_name) return;
+
+            const row = {
+                "Admission No": student.admission_no,
+                "Student Name": student.student_name,
+                "Gender": student.gender,
+                "Class": className,
+                "Term": term,
+                "Session": session,
+                "House": student.house
+            };
+
+            activeSubjects.forEach(function (subject) {
+                const source = bySubject[subject][index] || {};
+                const extras = cleanExtrasObject(source.extras);
+                row[subject + " 1st CA"] = cell(source.first_ca);
+                row[subject + " 2nd CA"] = cell(source.second_ca);
+                row[subject + " Exams"] = cell(source.exams);
+                extraList.forEach(function (item) {
+                    row[subject + " " + item.name] = extras[item.name] === undefined ? "" : extras[item.name];
+                });
+            });
+
+            row.__behavior = {};
+
+            allRows.push(row);
+
+        });
+
+        const rows = allRows.filter(function (row) {
+            return activeSubjects.some(function (subject) { return studentOffersSubject(row, subject); });
+        });
+
+        const leftOut = allRows.length - rows.length;
+
+        if (rows.length === 0) {
+            throw new Error("None of the students has a saved score yet.");
+        }
+
+        if (roster.length === 0) {
+            rows.sort(function (a, b) {
+                return a["Student Name"].localeCompare(b["Student Name"], undefined, { sensitivity: "base" });
+            });
+        }
+
+        /* Class position by average (equal averages share a position: 1, 2, 2, 4). */
+        const ranked = rows.map(function (row) {
+            let total = 0;
+            let count = 0;
+            activeSubjects.forEach(function (subject) {
+                if (!studentOffersSubject(row, subject)) return;
+                total += studentSubjectSum(row, subject);
+                count++;
+            });
+            return { row: row, average: count > 0 ? Number((total / count).toFixed(6)) : 0 };
+        }).sort(function (a, b) { return b.average - a.average; });
+
+        let lastAverage = null;
+        let lastPosition = 0;
+
+        ranked.forEach(function (item, index) {
+            if (lastAverage === null || item.average !== lastAverage) {
+                lastPosition = index + 1;
+                lastAverage = item.average;
+            }
+            item.row["Position"] = lastPosition;
+        });
+
+        if (
+            students.length > 0 &&
+            !confirm(
+                "This replaces the student data currently loaded in Step 2/3 (for example from an Excel upload) " +
+                "with " + rows.length + " student(s) from the database for " + contextLabel(context) + ".\n\n" +
+                "Reports already generated still do not use allowance again.\n\nContinue?"
+            )
+        ) {
+            setDatabaseReportStatus("Cancelled. Nothing was changed.", false);
+            return;
+        }
+
+        students = rows;
+
+        /* Blank comments and behavioural ratings (never below 3) are filled automatically. */
+        applyAutoCommentsToStudents(students);
+
+        saveAppData();
+
+        clearGeneratedReports();
+
+        if (reportContainer) reportContainer.innerHTML = "";
+
+        loadStudents();
+
+        if (reportSection) reportSection.style.display = "block";
+
+        updateReportStatus();
+
+        const doneMessage =
+            "✅ " + students.length + " student(s) and " + activeSubjects.length + " subject(s) loaded from the database for " +
+            contextLabel(context) + "." +
+            (leftOut > 0 ? " " + leftOut + " student(s) with no scores were left out." : "") +
+            " You can now generate the reports below.";
+
+        setDatabaseReportStatus(doneMessage, false);
+        setFileStatus(doneMessage);
+
+        if (reportSection && reportSection.scrollIntoView) {
+            reportSection.scrollIntoView({ behavior: "smooth" });
+        }
+
+    } catch (error) {
+
+        console.error("Load from database error:", error);
+        setDatabaseReportStatus("❌ " + (error && error.message ? error.message : "Could not load the saved scores."), true);
+
+    } finally {
+
+        if (button) button.disabled = false;
+
+    }
+
 }
 
 function initializeOnlineScoreEntry() {
