@@ -407,8 +407,8 @@
         const style = document.createElement("style");
         style.id = "drive-backup-styles";
         style.textContent =
-            "#driveBackupButton{position:fixed!important;right:10px!important;left:auto!important;bottom:14px;width:auto!important;min-width:0!important;max-width:none!important;display:inline-block!important;margin:0!important;z-index:9998;padding:6px 10px;border:0;border-radius:20px;" +
-            "background:#1a73e8;color:#fff;font:600 12px system-ui,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.3);cursor:pointer}" +
+            "#driveBackupButton{position:fixed!important;right:10px!important;left:auto!important;bottom:14px;width:32px!important;height:32px!important;min-width:0!important;max-width:none!important;display:inline-flex!important;align-items:center;justify-content:center;margin:0!important;z-index:9998;padding:0!important;border:0;border-radius:50%;" +
+            "background:#1a73e8;color:#fff;font:600 16px/1 system-ui,sans-serif;opacity:.85;box-shadow:0 2px 6px rgba(0,0,0,.3);cursor:pointer}" +
             "#driveBackupOverlay{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:12px}" +
             "#driveBackupBox{background:#fff;color:#222;width:100%;max-width:480px;max-height:90vh;overflow:auto;border-radius:12px;padding:16px;font:14px system-ui,sans-serif}" +
             "#driveBackupBox h3{margin:0 0 4px;font-size:18px}#driveBackupBox .db-sub{color:#555;margin:0 0 12px}" +
@@ -815,10 +815,16 @@
         const b = document.createElement("button");
         b.id = "driveBackupButton";
         b.type = "button";
-        b.textContent = "☁ Drive Backup";
+        b.textContent = "☁";
+        b.title = "Drive Backup";
+        b.setAttribute("aria-label", "Drive Backup");
         b.onclick = open;
         document.body.appendChild(b);
-        setInterval(function () { b.style.display = isOwner() ? "" : "none"; }, 1500);
+        /* The stylesheet sets display with !important, so hiding must be important too. */
+        setInterval(function () {
+            if (isOwner()) b.style.removeProperty("display");
+            else b.style.setProperty("display", "none", "important");
+        }, 1500);
     }
 
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", addButton);
