@@ -7864,6 +7864,7 @@ function saveAcademicContext() {
    list of Step 0 is (re)loaded). */
 function onClassContextChanged() {
     syncStep1bContextSelectors();
+    syncStep2ContextSelectors();
     refreshFormMasterSubjects();
     populateSubjectTemplateSelect();
     updateContextBanners();
@@ -8090,6 +8091,100 @@ function initializeStep1bContextSelectors() {
     });
 
     syncStep1bContextSelectors();
+
+}
+
+/* =========================================================
+   STEP 2: SESSION / TERM / CLASS SELECTORS
+
+   Step 2 (upload the completed master template, or load from the
+   database) has its own Academic Session, Term and Class dropdowns,
+   so they can be changed right there instead of going back to
+   Step 1A. Same twin-select idea as Step 1B: they mirror the
+   Step 1A dropdowns, and the whole app keeps reading the one shared
+   context (getWorkflowContext).
+   ========================================================= */
+
+const STEP2_CONTEXT_IDS = {
+    session: "step2SessionSelect",
+    term: "step2TermSelect",
+    className: "step2ClassSelect"
+};
+
+/* Brings the Step 2 dropdowns in line with Step 1A. */
+function syncStep2ContextSelectors() {
+
+    const session = document.getElementById(STEP2_CONTEXT_IDS.session);
+    const term = document.getElementById(STEP2_CONTEXT_IDS.term);
+    const className = document.getElementById(STEP2_CONTEXT_IDS.className);
+
+    mirrorSelectOptions(academicSessionSelect, session);
+    mirrorSelectOptions(academicTermSelect, term);
+    mirrorSelectOptions(classNameInput, className);
+
+}
+
+/* A change in Step 2 is copied to Step 1A, then the whole app is
+   told the context changed (same path as changing it in Step 1A). */
+function handleStep2ContextChange(event) {
+
+    const id = event.target.id;
+
+    if (id === STEP2_CONTEXT_IDS.session && elementExists(academicSessionSelect)) {
+        academicSessionSelect.value = event.target.value;
+    }
+
+    if (id === STEP2_CONTEXT_IDS.term && elementExists(academicTermSelect)) {
+        academicTermSelect.value = event.target.value;
+    }
+
+    if (id === STEP2_CONTEXT_IDS.className && elementExists(classNameInput)) {
+        classNameInput.value = event.target.value;
+    }
+
+    onClassContextChanged();
+
+}
+
+function initializeStep2ContextSelectors() {
+
+    if (document.getElementById("step2ContextRow")) return;
+    if (!elementExists(excelFileInput)) return;
+
+    /* Put the row above the "Load from Database" box, which sits above
+       the Excel upload. */
+    const anchor =
+        document.getElementById("dbReportLoadWrap") ||
+        excelFileInput.closest("label") ||
+        excelFileInput;
+
+    const field = function (labelText, id) {
+        return (
+            '<label for="' + id + '" style="display:flex;flex-direction:column;' +
+            'gap:3px;font-weight:600;font-size:13px;min-width:140px;flex:1;">' +
+            labelText +
+            '<select id="' + id + '" style="font-weight:400;"></select></label>'
+        );
+    };
+
+    const row = document.createElement("div");
+    row.id = "step2ContextRow";
+    row.style.cssText =
+        "display:flex;flex-wrap:wrap;gap:10px;margin:0 0 12px;";
+    row.innerHTML =
+        field("Academic Session", STEP2_CONTEXT_IDS.session) +
+        field("Term", STEP2_CONTEXT_IDS.term) +
+        field("Class", STEP2_CONTEXT_IDS.className);
+
+    anchor.insertAdjacentElement("beforebegin", row);
+
+    Object.keys(STEP2_CONTEXT_IDS).forEach(function (key) {
+        document
+            .getElementById(STEP2_CONTEXT_IDS[key])
+            .addEventListener("change", handleStep2ContextChange);
+    });
+
+    syncStep2ContextSelectors();
 
 }
 
@@ -13181,7 +13276,7 @@ function initializeDatabaseReportLoader() {
     wrap.innerHTML =
         '<div style="font-weight:bold;margin-bottom:4px;">No Excel upload needed</div>' +
         '<div style="font-size:13px;margin-bottom:8px;">' +
-        "Scores are already saved online. Choose the Academic Session, Term and Class in Step 1A or 1B, " +
+        "Scores are already saved online. Choose the Academic Session, Term and Class above, " +
         "then load them here to generate the reports directly." +
         "</div>" +
         '<button type="button" id="dbReportLoadButton">📥 Load Students &amp; Scores from Database</button>' +
@@ -13194,6 +13289,8 @@ function initializeDatabaseReportLoader() {
     document
         .getElementById("dbReportLoadButton")
         .addEventListener("click", loadStudentsFromDatabase);
+
+    initializeStep2ContextSelectors();
 
 }
 
