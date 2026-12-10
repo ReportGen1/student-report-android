@@ -27,6 +27,10 @@ const WEBSITE_NAME = "ReportSheet";
 
 const WEBSITE_URL =
     "https://reportgen1.github.io/ReportSheet/";
+
+/* Which report the Generate buttons currently produce:
+   "endterm" (the normal report sheet) or "midterm" (Mid-Term Assessment Report). */
+var activeReportType = "endterm";
 /* =========================================================
    STUDENT REPORT GENERATOR
    COMPLETE CLEANED script.js
@@ -338,6 +342,10 @@ function reportSettingsForFingerprint() {
        extra scores themselves are part of the student data, so a report whose
        extra marks change is still treated as a new version. */
     delete copy.extraAssessments;
+    /* Which assessments count for mid-term only matters to mid-term reports
+       (it is added to their fingerprint separately), so it must not make
+       end-of-term reports count as new. */
+    delete copy.midTermAssessments;
     return copy;
 }
 
@@ -358,6 +366,12 @@ function getReportGenerationFingerprint(student) {
         settings: stableValue(reportSettingsForFingerprint()),
         website: WEBSITE_ID
     };
+
+    /* A mid-term report is a different report from the end-of-term one for
+       the same student. End-of-term fingerprints are left exactly as before. */
+    if (isMidTermReport()) {
+        payload.reportType = "midterm:" + JSON.stringify(getMidTermAssessmentNames());
+    }
 
     return simpleHash(JSON.stringify(payload));
 }
@@ -1089,7 +1103,13 @@ let reportSettings = {
     /* Extra assessments added by the school besides 1st CA, 2nd CA and
        Exams: [{ name: "3rd CA", max: 10 }]. Empty = the classic three. */
     extraAssessments:
-        []
+        [],
+
+    /* Which assessments count in the Mid-Term Assessment Report. Any of
+       "1st CA", "2nd CA", "Exams" or the names of the extra assessments
+       (e.g. "Classwork", "Assignment"). */
+    midTermAssessments:
+        ["1st CA"]
 
 };
 
@@ -1144,6 +1164,85 @@ function getTotalMaximumMarks(settings) {
         (Number(s.secondCAMaximum) || 20) +
         (Number(s.examsMaximum) || 60) +
         getExtraAssessments(s).reduce(function (sum, item) { return sum + item.max; }, 0);
+
+}
+
+/* =========================================================
+   MID-TERM ASSESSMENT REPORT
+   The school chooses (School Information > Marking & Grading) which
+   assessments count in the mid-term report: 1st CA, 2nd CA, Exams and/or
+   any extra assessment such as Classwork or Assignment.
+   ========================================================= */
+
+function isMidTermReport() {
+    return activeReportType === "midterm";
+}
+
+/* Every assessment the school has: [{ name, max }]. */
+function getAssessmentChoices(settings) {
+
+    const s = settings || reportSettings;
+
+    return [
+        { name: "1st CA", max: Number(s.firstCAMaximum) || 20 },
+        { name: "2nd CA", max: Number(s.secondCAMaximum) || 20 },
+        { name: "Exams", max: Number(s.examsMaximum) || 60 }
+    ].concat(getExtraAssessments(s).map(function (item) {
+        return { name: item.name, max: item.max };
+    }));
+
+}
+
+/* The assessments that count in the mid-term report (never empty). */
+function getMidTermAssessmentNames(settings) {
+
+    const s = settings || reportSettings;
+    const chosen = Array.isArray(s.midTermAssessments) ? s.midTermAssessments : ["1st CA"];
+    const available = getAssessmentChoices(s).map(function (item) { return item.name; });
+
+    const names = available.filter(function (name) {
+        return chosen.indexOf(name) !== -1;
+    });
+
+    return names.length > 0 ? names : ["1st CA"];
+
+}
+
+function getMidTermMaximumMarks(settings) {
+
+    const names = getMidTermAssessmentNames(settings);
+
+    return getAssessmentChoices(settings).reduce(function (sum, item) {
+        return names.indexOf(item.name) !== -1 ? sum + item.max : sum;
+    }, 0);
+
+}
+
+/* Maximum marks of the report being generated. */
+function reportTotalMaximum() {
+    return isMidTermReport() ? getMidTermMaximumMarks() : getTotalMaximumMarks();
+}
+
+/* The marks that count toward the report being generated. */
+function reportParts(student, subject) {
+
+    if (!isMidTermReport()) return studentSubjectParts(student, subject);
+
+    return getMidTermAssessmentNames().map(function (name) {
+        return student[subject + " " + name];
+    });
+
+}
+
+/* The grading key is written for the full total, so a mid-term score is
+   scaled up to the full total before it is graded. */
+function reportScoreForGrade(score) {
+
+    if (!isMidTermReport()) return score;
+
+    const mid = getMidTermMaximumMarks();
+
+    return mid > 0 ? score / mid * getTotalMaximumMarks() : 0;
 
 }
 
@@ -1953,6 +2052,9 @@ document.addEventListener(
 
         initializeElements();
 
+        try { injectReportTypeSelector(); } catch (selectorError) { console.error(selectorError); }
+        try { injectPublishTypeSelector(); } catch (selectorError) { console.error(selectorError); }
+
         attachAuthenticationEvents();
 
         attachApplicationEvents();
@@ -2222,6 +2324,49 @@ function initializeElements() {
 /* =========================================================
    ELEMENT EXISTS
    ========================================================= */
+
+/* Adds the "Report type" choice (End of Term / Mid-Term Assessment) just
+   above the student selector, so no change to index.html is needed. */
+function injectReportTypeSelector() {
+
+    if (document.getElementById("reportTypeSelect")) return;
+    if (!elementExists(studentSelect) || !studentSelect.parentNode) return;
+
+    const wrap = document.createElement("div");
+    wrap.id = "reportTypeWrap";
+    wrap.style.cssText = "margin:8px 0;";
+
+    wrap.innerHTML =
+        '<label for="reportTypeSelect" style="font-weight:bold;display:block;margin-bottom:4px;">Report type</label>' +
+        '<select id="reportTypeSelect" style="padding:8px;max-width:100%;">' +
+        '<option value="endterm">End of Term Report Sheet</option>' +
+        '<option value="midterm">Mid-Term Assessment Report</option>' +
+        "</select>" +
+        '<div id="reportTypeNote" style="font-size:12px;opacity:.75;margin-top:4px;"></div>';
+
+    studentSelect.insertAdjacentElement("beforebegin", wrap);
+
+    const select = wrap.querySelector("#reportTypeSelect");
+    const note = wrap.querySelector("#reportTypeNote");
+
+    select.value = activeReportType;
+
+    const refreshNote = function () {
+        note.textContent = activeReportType === "midterm"
+            ? "Counts: " + getMidTermAssessmentNames().join(", ") +
+              " (change this in School Information > Marking & Grading)."
+            : "";
+    };
+
+    select.addEventListener("change", function () {
+        activeReportType = select.value === "midterm" ? "midterm" : "endterm";
+        refreshNote();
+        try { syncPublishTypeSelector(); } catch (syncError) { console.error(syncError); }
+    });
+
+    refreshNote();
+
+}
 
 function elementExists(element) {
 
@@ -14703,6 +14848,12 @@ function initializeMarkingSettingsBlock() {
         '<button type="button" id="markExtraAdd" style="margin-top:4px;">+ Add assessment</button>' +
         '<div id="markTotalNote" style="font-size:12px;margin:6px 0 10px;"></div>' +
 
+        '<div style="font-size:13px;margin:10px 0 4px;">Mid-Term Assessment Report</div>' +
+        '<div style="font-size:12px;opacity:.75;margin-bottom:4px;">' +
+        "Tick the assessments that count in the mid-term report (for example 1st CA, Classwork or Assignment). " +
+        "The mid-term report is graded out of the total of the ticked assessments.</div>" +
+        '<div id="markMidTermList" style="margin-bottom:6px;"></div>' +
+
         '<div style="font-size:13px;margin-bottom:4px;">Grading key (marks out of the total)</div>' +
         '<table style="border-collapse:collapse;width:100%;font-size:14px;">' +
         "<thead><tr>" +
@@ -14777,6 +14928,47 @@ function renderMarkingExtraRows(list) {
 
 }
 
+/* Draws one tick box per assessment for the mid-term report. */
+function renderMarkingMidTermChoices(selected) {
+
+    const box = markingEl("markMidTermList");
+    if (!box) return;
+
+    const names = ["1st CA", "2nd CA", "Exams"];
+
+    readMarkingExtraRows().forEach(function (row) {
+        if (row.name && names.indexOf(row.name) === -1) names.push(row.name);
+    });
+
+    const signature = names.join("|");
+    const current = selected || readMarkingMidTermChoices();
+
+    /* Only redraw when the list of assessments changed (keeps typing smooth). */
+    if (!selected && box.getAttribute("data-names") === signature) return;
+
+    box.setAttribute("data-names", signature);
+
+    box.innerHTML = names.map(function (name) {
+        return '<label style="display:inline-block;margin:0 14px 4px 0;font-size:13px;">' +
+            '<input type="checkbox" class="markMidTermBox" value="' + escapeHTML(name) + '"' +
+            (current.indexOf(name) !== -1 ? " checked" : "") + "> " + escapeHTML(name) + "</label>";
+    }).join("");
+
+}
+
+function readMarkingMidTermChoices() {
+
+    const boxes = document.querySelectorAll("#markMidTermList .markMidTermBox");
+    const chosen = [];
+
+    for (let i = 0; i < boxes.length; i++) {
+        if (boxes[i].checked) chosen.push(boxes[i].value);
+    }
+
+    return chosen;
+
+}
+
 /* Reads the typed extra assessments, including unfinished rows. */
 function readMarkingExtraRows() {
 
@@ -14823,6 +15015,7 @@ function fillMarkingSettingsForm() {
     set("markExams", markingNumberOr(s.examsMaximum, 60) || 60);
 
     renderMarkingExtraRows(getExtraAssessments());
+    renderMarkingMidTermChoices(getMidTermAssessmentNames());
 
     set("markGradeA", markingNumberOr(s.gradeA, 70));
     set("markGradeB", markingNumberOr(s.gradeB, 60));
@@ -14865,7 +15058,8 @@ function readMarkingForm() {
         gradeE: num("markGradeE"),
         gradeF: 0,
         gradeRemarks: remarks,
-        extraAssessments: readMarkingExtraRows()
+        extraAssessments: readMarkingExtraRows(),
+        midTermAssessments: readMarkingMidTermChoices()
     };
 
 }
@@ -14883,6 +15077,10 @@ function validateMarkingDraft(d) {
         if (!isFinite(d[key]) || d[key] <= 0) {
             return names[key] + " must be a number above 0.";
         }
+    }
+
+    if (d.midTermAssessments && d.midTermAssessments.length === 0) {
+        return "Tick at least one assessment for the mid-term report.";
     }
 
     const seenExtraNames = [];
@@ -14950,6 +15148,8 @@ function validateMarkingDraft(d) {
 
 /* Live total and the marks range of each grade, as the report will show them. */
 function updateMarkingPreview() {
+
+    renderMarkingMidTermChoices();
 
     const d = readMarkingForm();
     const error = validateMarkingDraft(d);
@@ -15033,6 +15233,11 @@ function applyMarkingSettingsFromForm() {
     reportSettings.gradeF = 0;
 
     reportSettings.extraAssessments = getExtraAssessments(d);
+
+    /* Only ticked assessments that still exist are kept. */
+    reportSettings.midTermAssessments = getMidTermAssessmentNames(
+        Object.assign({}, reportSettings, { midTermAssessments: d.midTermAssessments })
+    );
 
     /* Only wording that differs from the built-in key is stored. */
     const custom = {};
@@ -17421,7 +17626,7 @@ async function logReportGenerated(student) {
                 p_session:
                     String(student["Session"] || "").trim(),
                 p_term:
-                    String(student["Term"] || "").trim()
+                    publishTermLabel(student["Term"], activeReportType)
             }
         );
 
@@ -18033,6 +18238,97 @@ async function incrementReportCount(
    before deciding whether to claim an allowance.
    ========================================================= */
 
+/* Which report the Publish buttons send online: "endterm" (the normal
+   result) or "midterm" (Mid-Term Assessment Report). */
+var publishReportType = "endterm";
+
+/* A mid-term result is stored online under its own term name, for example
+   "First Term Mid-Term". It never replaces the end-of-term result, and
+   parents pick "Mid-Term Assessment" on the result checker to open it. */
+const MID_TERM_PUBLISH_SUFFIX = " Mid-Term";
+
+function publishTermLabel(term, reportType) {
+
+    const base = String(term || "").trim();
+
+    if (!base) return base;
+    if (base.toLowerCase() === "cumulative") return base;
+
+    return reportType === "midterm" ? base + MID_TERM_PUBLISH_SUFFIX : base;
+
+}
+
+/* Runs a synchronous function as if the given report type were selected. */
+function withReportType(type, fn) {
+
+    const previous = activeReportType;
+
+    activeReportType = type === "midterm" ? "midterm" : "endterm";
+
+    try {
+        return fn();
+    } finally {
+        activeReportType = previous;
+    }
+
+}
+
+/* Adds the "Result to publish" choice (End of Term / Mid-Term) just above
+   the student selector of the Publish Results section. */
+function injectPublishTypeSelector() {
+
+    if (document.getElementById("publishTypeSelect")) return;
+    if (!elementExists(publishStudentSelect) || !publishStudentSelect.parentNode) return;
+
+    const wrap = document.createElement("div");
+    wrap.id = "publishTypeWrap";
+    wrap.style.cssText = "margin:8px 0;";
+
+    wrap.innerHTML =
+        '<label for="publishTypeSelect" style="font-weight:bold;display:block;margin-bottom:4px;">Result to publish</label>' +
+        '<select id="publishTypeSelect" style="padding:8px;max-width:100%;">' +
+        '<option value="endterm">End of Term Result</option>' +
+        '<option value="midterm">Mid-Term Assessment Result</option>' +
+        "</select>" +
+        '<div id="publishTypeNote" style="font-size:12px;opacity:.75;margin-top:4px;"></div>';
+
+    publishStudentSelect.insertAdjacentElement("beforebegin", wrap);
+
+    const select = wrap.querySelector("#publishTypeSelect");
+    const note = wrap.querySelector("#publishTypeNote");
+
+    select.value = publishReportType;
+
+    const refreshNote = function () {
+        note.textContent = publishReportType === "midterm"
+            ? "Publishes the mid-term result (counts: " + getMidTermAssessmentNames().join(", ") +
+              "). Parents choose \u201CMid-Term Assessment\u201D on the result checker and use the mid-term PIN."
+            : "";
+    };
+
+    select.addEventListener("change", function () {
+        publishReportType = select.value === "midterm" ? "midterm" : "endterm";
+        refreshNote();
+    });
+
+    refreshNote();
+
+}
+
+/* Keeps the publish choice in step with the Report type chosen for generating. */
+function syncPublishTypeSelector() {
+
+    publishReportType = activeReportType === "midterm" ? "midterm" : "endterm";
+
+    const select = document.getElementById("publishTypeSelect");
+
+    if (select) {
+        select.value = publishReportType;
+        select.dispatchEvent(new Event("change"));
+    }
+
+}
+
 function setPublishStatus(message, isError) {
 
     if (!publishResultsStatus) {
@@ -18083,6 +18379,9 @@ function buildPublishExtra(student, subjects, overallTotal, average, behavior) {
     const firstCAMax = Number(reportSettings.firstCAMaximum) || 20;
     const secondCAMax = Number(reportSettings.secondCAMaximum) || 20;
     const examsMax = Number(reportSettings.examsMaximum) || 60;
+
+    /* Mid-term: only the assessments chosen for the mid-term report count. */
+    const midNames = isMidTermReport() ? getMidTermAssessmentNames() : null;
 
     const domains = (behavioralDomains || []).map(function (domain) {
         return {
@@ -18146,17 +18445,24 @@ function buildPublishExtra(student, subjects, overallTotal, average, behavior) {
         student_photo: photo,
         subject_extras: subjectExtras,
         overall_total: Number(overallTotal.toFixed(2)),
-        overall_grade: getGrade(average),
+        report_type: midNames ? "midterm" : "endterm",
+        mid_term: midNames,
+        overall_grade: midNames
+            ? getGrade(reportScoreForGrade(
+                (subjects || []).length > 0 ? overallTotal / subjects.length : 0))
+            : getGrade(average),
         marks: {
             ca1_max: firstCAMax,
             ca2_max: secondCAMax,
             exam_max: examsMax,
-            extras: getExtraAssessments(),
-            total_max: getTotalMaximumMarks()
+            extras: getExtraAssessments().filter(function (item) {
+                return !midNames || midNames.indexOf(item.name) !== -1;
+            }),
+            total_max: reportTotalMaximum()
         },
         grade_key: getGradeKeyRows(),
         behaviour: domains,
-        fees: {
+        fees: isMidTermReport() ? null : {
             outstanding_balance: outstanding,
             fully_paid: !!balanceInfo && outstanding === 0,
             has_balance_record: !!balanceInfo,
@@ -18207,32 +18513,45 @@ function getPublishResultData(student) {
             return;
         }
 
+        /* Mid-term: only the chosen assessments are sent and added up. */
+        const midNames =
+            isMidTermReport() ? getMidTermAssessmentNames() : null;
+
+        const counts = function (name) {
+            return !midNames || midNames.indexOf(name) !== -1;
+        };
+
         const extraMarks = {};
         let extrasTotal = 0;
 
         getExtraAssessments().forEach(function (item) {
+            if (!counts(item.name)) return;
             const mark = Number(student[subjectName + " " + item.name]) || 0;
             extraMarks[item.name] = mark;
             extrasTotal += mark;
         });
 
-        const firstCA =
-            Number(student[firstCAKey]) || 0;
+        const firstCA = counts("1st CA")
+            ? (Number(student[firstCAKey]) || 0)
+            : "";
 
-        const secondCA =
-            Number(student[secondCAKey]) || 0;
+        const secondCA = counts("2nd CA")
+            ? (Number(student[secondCAKey]) || 0)
+            : "";
 
-        const exams =
-            Number(student[examsKey]) || 0;
+        const exams = counts("Exams")
+            ? (Number(student[examsKey]) || 0)
+            : "";
 
         const total =
-            firstCA + secondCA + exams + extrasTotal;
+            (Number(firstCA) || 0) + (Number(secondCA) || 0) +
+            (Number(exams) || 0) + extrasTotal;
 
         /* Same class statistics the printed report uses. */
         const subjectStats =
             getSubjectClassStatistics(student, subjectName);
 
-        const subjectGrade = getGrade(total);
+        const subjectGrade = getGrade(reportScoreForGrade(total));
 
         subjects.push({
             subject_name: subjectName,
@@ -18257,13 +18576,23 @@ function getPublishResultData(student) {
 
     });
 
-    const average =
+    const rawAverage =
         subjects.length > 0
             ? overallTotal / subjects.length
             : 0;
 
+    /* A mid-term average is worked out of the mid-term maximum (percent). */
+    const average =
+        isMidTermReport()
+            ? (getMidTermMaximumMarks() > 0
+                ? rawAverage / getMidTermMaximumMarks() * 100
+                : 0)
+            : rawAverage;
+
     const positionValue =
-        student["Position"];
+        isMidTermReport()
+            ? getMidTermClassPosition(student)
+            : student["Position"];
 
     const position =
         String(positionValue ?? "").trim() !== ""
@@ -18376,8 +18705,13 @@ function showPublishedResultInfo(items) {
         return;
     }
 
+    const isMid = !!(items[0] && items[0].reportType === "midterm");
+
     let html =
-        "<strong>Published Result PIN(s)</strong>" +
+        "<strong>Published " + (isMid ? "Mid-Term " : "") + "Result PIN(s)</strong>" +
+        (isMid
+            ? "<div style=\"font-size:12px;opacity:.8;margin-top:4px;\">Parents choose \u201CMid-Term Assessment\u201D on the result checker and enter this PIN.</div>"
+            : "") +
         "<div style=\"margin-top:10px;\">";
 
     items.forEach(function (item) {
@@ -18454,8 +18788,17 @@ async function publishOneStudentResult(student) {
        the RPC directly. Do NOT add a client-side claim here.
     */
 
+    /* Which result is going online: the end-of-term one or the mid-term one. */
+    const reportType =
+        publishReportType === "midterm" ? "midterm" : "endterm";
+
     const resultData =
-        getPublishResultData(student);
+        withReportType(reportType, function () {
+            return getPublishResultData(student);
+        });
+
+    const storedTerm =
+        publishTermLabel(term, reportType);
 
     try {
 
@@ -18470,7 +18813,7 @@ async function publishOneStudentResult(student) {
             p_gender: resultData.student.gender || null,
             p_class_name: resultData.student.class_name || null,
             p_session: session,
-            p_term: term,
+            p_term: storedTerm,
             p_average: Number(resultData.result.average) || 0,
             p_position:
                 String(resultData.result.position ?? "").trim() === ""
@@ -18569,6 +18912,8 @@ async function publishOneStudentResult(student) {
                     ? Number(response.uses_remaining)
                     : 5,
             studentName: studentName,
+            reportType: reportType,
+            termLabel: storedTerm,
             message:
                 (response.message ||
                 "Result published successfully.") +
@@ -18829,7 +19174,8 @@ async function publishSelectedResult() {
     }
 
     setPublishStatus(
-        "✅ Result published successfully for " +
+        "✅ " + (publishReportType === "midterm" ? "Mid-term result" : "Result") +
+        " published successfully for " +
         result.studentName +
         ". PIN uses allowed: " +
         result.maxUses +
@@ -18877,7 +19223,7 @@ async function publishAllResults() {
 
     const confirmation =
         confirm(
-            "Publish results for " +
+            "Publish " + (publishReportType === "midterm" ? "MID-TERM " : "") + "results for " +
             students.length +
             " student(s) online?\n\n" +
             "Publishing a result that was NOT already generated will use " +
@@ -19352,9 +19698,47 @@ function getStudentSubjectTotal(student, subjectName) {
 
     if (!offered) return null;
 
-    return parts.reduce(function (sum, value) {
+    return reportParts(student, subjectName).reduce(function (sum, value) {
         return sum + (Number(value) || 0);
     }, 0);
+
+}
+
+/* Position in the class by mid-term average (equal averages share a position). */
+function getMidTermClassPosition(student) {
+
+    const classKey = normalizeClassKey(student["Class"]);
+
+    const averageOf = function (record) {
+
+        let subjects = detectSubjectsFromRows([record]);
+        if (subjects.length === 0) subjects = schoolSubjects;
+
+        let sum = 0;
+        let count = 0;
+
+        subjects.forEach(function (name) {
+            const total = getStudentSubjectTotal(record, name);
+            if (total === null) return;
+            sum += total;
+            count++;
+        });
+
+        return count > 0 ? sum / count : 0;
+
+    };
+
+    const mine = averageOf(student);
+    let ahead = 0;
+
+    (students || []).forEach(function (other) {
+        if (other === student) return;
+        if (normalizeClassKey(other["Class"]) !== classKey) return;
+        if (String(other["Student Name"] || "").trim() === "") return;
+        if (averageOf(other) > mine) ahead++;
+    });
+
+    return ahead + 1;
 
 }
 
@@ -19409,6 +19793,20 @@ function createReport(student) {
     const subjects = [];
     let overallTotal = 0;
 
+    /* Assessment columns shown on this report: all of them for the normal
+       report, only the chosen ones for the mid-term report. */
+    const allReportColumns = [
+        { name: "1st CA", max: Number(reportSettings.firstCAMaximum) || 20, value: function (row) { return row.firstCA; } },
+        { name: "2nd CA", max: Number(reportSettings.secondCAMaximum) || 20, value: function (row) { return row.secondCA; } },
+        { name: "Exams", max: Number(reportSettings.examsMaximum) || 60, value: function (row) { return row.exams; } }
+    ].concat(getExtraAssessments().map(function (item, extraIndex) {
+        return { name: item.name, max: item.max, value: function (row) { return row.extras[extraIndex]; } };
+    }));
+    const midTermNames = isMidTermReport() ? getMidTermAssessmentNames() : null;
+    const reportColumns = midTermNames
+        ? allReportColumns.filter(function (column) { return midTermNames.indexOf(column.name) !== -1; })
+        : allReportColumns;
+
     let subjectsToUse = schoolSubjects;
 
     const detectedSubjects = detectSubjectsFromRows([student]);
@@ -19433,8 +19831,10 @@ function createReport(student) {
         const extraValues = getExtraAssessments().map(function (item) {
             return Number(student[subjectName + " " + item.name]) || 0;
         });
-        const total = firstCA + secondCA + exams +
-            extraValues.reduce(function (sum, value) { return sum + value; }, 0);
+        const total = isMidTermReport()
+            ? reportParts(student, subjectName).reduce(function (sum, value) { return sum + (Number(value) || 0); }, 0)
+            : firstCA + secondCA + exams +
+              extraValues.reduce(function (sum, value) { return sum + value; }, 0);
 
         const hasSubject = studentOffersSubject(student, subjectName);
 
@@ -19458,17 +19858,25 @@ function createReport(student) {
 
     const numberOfSubjects = subjects.length;
 
-    const average = numberOfSubjects > 0
+    const rawAverage = numberOfSubjects > 0
         ? overallTotal / numberOfSubjects
         : 0;
 
-    const grade = getGrade(average);
+    /* The average is shown as a percentage; a mid-term average is worked
+       out of the mid-term maximum. */
+    const average = isMidTermReport()
+        ? (getMidTermMaximumMarks() > 0 ? rawAverage / getMidTermMaximumMarks() * 100 : 0)
+        : rawAverage;
+
+    const grade = getGrade(reportScoreForGrade(rawAverage));
 
     /* =====================================================
        POSITION
        ===================================================== */
 
-    const positionValue = student["Position"];
+    const positionValue = isMidTermReport()
+        ? getMidTermClassPosition(student)
+        : student["Position"];
 
     const hasPosition = String(positionValue ?? "").trim() !== "";
 
@@ -19498,17 +19906,14 @@ function createReport(student) {
 
     subjects.forEach(function (subject, index) {
 
-        const subjectGrade = getGrade(subject.total);
+        const subjectGrade = getGrade(reportScoreForGrade(subject.total));
         const subjectStats = getSubjectClassStatistics(student, subject.name);
 
         subjectRows += `
             <tr>
                 <td class="serial-cell">${index + 1}</td>
                 <td class="subject-name">${escapeHTML(subject.name)}</td>
-                <td>${formatScore(subject.firstCA)}</td>
-                <td>${formatScore(subject.secondCA)}</td>
-                <td>${formatScore(subject.exams)}</td>
-                ${subject.extras.map(function (value) { return "<td>" + formatScore(value) + "</td>"; }).join("")}
+                ${reportColumns.map(function (column) { return "<td>" + formatScore(column.value(subject)) + "</td>"; }).join("")}
                 <td class="total-cell">${formatScore(subject.total)}</td>
                 <td class="subject-average-cell">${subjectStats.average === null ? "—" : formatScore(subjectStats.average)}</td>
                 <td class="subject-position-cell">${subjectStats.position === null ? "—" : formatPosition(subjectStats.position)}</td>
@@ -19564,25 +19969,26 @@ function createReport(student) {
     const examsMax = Number(reportSettings.examsMaximum) || 60;
     const extraAssessmentList = getExtraAssessments();
     const extraCount = extraAssessmentList.length;
-    const totalMaximum = getTotalMaximumMarks();
+    const totalMaximum = reportTotalMaximum();
 
     /* Column widths always add up to 100%, so adding assessments shrinks the
        subject column a little instead of pushing any column off the page.
        With no extra assessments the widths are exactly the original ones. */
-    const numberWidth = [8, 7.5, 7, 6.5, 6][extraCount];
-    const remarkWidth = [14, 13, 13, 12, 12][extraCount];
-    const serialWidth = extraCount === 0 ? 4 : 3.5;
+    const widthIndex = Math.max(0, Math.min(4, reportColumns.length - 3));
+    const numberWidth = [8, 7.5, 7, 6.5, 6][widthIndex];
+    const remarkWidth = [14, 13, 13, 12, 12][widthIndex];
+    const serialWidth = widthIndex === 0 ? 4 : 3.5;
     const subjectWidth = Math.round(
-        (100 - serialWidth - remarkWidth - numberWidth * (7 + extraCount)) * 10
+        (100 - serialWidth - remarkWidth - numberWidth * (reportColumns.length + 4)) * 10
     ) / 10;
     const numberCol = '<col style="width:' + numberWidth + '%;">';
     const reportColgroup =
         '<col style="width:' + serialWidth + '%;">' +
         '<col style="width:' + subjectWidth + '%;">' +
-        new Array(7 + extraCount + 1).join(numberCol) +
+        new Array(reportColumns.length + 4 + 1).join(numberCol) +
         '<col style="width:' + remarkWidth + '%;">';
-    const extraHeaderCells = extraAssessmentList.map(function (item) {
-        return "<th>" + escapeHTML(item.name) + "<br><small>" + item.max + " mks</small></th>";
+    const assessmentHeaderCells = reportColumns.map(function (column) {
+        return "<th>" + escapeHTML(column.name) + "<br><small>" + column.max + " mks</small></th>";
     }).join("");
 
     const studentName = student["Student Name"] || "";
@@ -19649,7 +20055,7 @@ function createReport(student) {
         <div class="school-heading"${classicInline("width:100%!important;max-width:none!important;text-align:center!important;margin:0 auto!important;display:block!important;padding:0 100px!important;")}>
             <h1${classicInline("display:block!important;width:100%!important;text-align:center!important;margin:0 auto!important;font-size:26px!important;font-weight:800!important;line-height:1.15!important;letter-spacing:0.5px!important;")}>${escapeHTML(reportSettings.schoolName)}</h1>
             <p${classicInline("display:block!important;width:100%!important;text-align:center!important;margin:5px auto 0!important;font-size:14px!important;font-weight:600!important;line-height:1.25!important;letter-spacing:0.3px!important;")}>${escapeHTML(reportSettings.schoolAddress)}</p>
-            <div class="report-title"${classicInline("display:block!important;width:100%!important;text-align:center!important;margin:8px auto 0!important;font-size:16px!important;font-weight:800!important;line-height:1.2!important;letter-spacing:1.2px!important;")}>STUDENT ACADEMIC REPORT</div>
+            <div class="report-title"${classicInline("display:block!important;width:100%!important;text-align:center!important;margin:8px auto 0!important;font-size:16px!important;font-weight:800!important;line-height:1.2!important;letter-spacing:1.2px!important;")}>${isMidTermReport() ? "MID-TERM ASSESSMENT REPORT" : "STUDENT ACADEMIC REPORT"}</div>
         </div>
     </div>
 
@@ -19724,10 +20130,7 @@ function createReport(student) {
                         <tr>
                             <th>No.</th>
                             <th>Subject</th>
-                            <th>1st CA<br><small>${firstCAMax} mks</small></th>
-                            <th>2nd CA<br><small>${secondCAMax} mks</small></th>
-                            <th>Exams<br><small>${examsMax} mks</small></th>
-                            ${extraHeaderCells}
+                            ${assessmentHeaderCells}
                             <th>Total<br><small>${totalMaximum} mks</small></th>
                             <th>Subject<br>Avg</th>
                             <th>Subject<br>Pos.</th>
@@ -19742,7 +20145,7 @@ function createReport(student) {
 
                     <tfoot>
                         <tr>
-                            <th colspan="${5 + extraCount}">OVERALL TOTAL</th>
+                            <th colspan="${2 + reportColumns.length}">OVERALL TOTAL</th>
                             <th colspan="5">${overallTotal.toFixed(2)}</th>
                         </tr>
                     </tfoot>
@@ -19829,10 +20232,10 @@ function createReport(student) {
                 </div>
             </section>
 
-            ${feesNoticeHtml({ className: studentClass, session: session, term: term, admissionNo: admissionNo, name: studentName })}
+            ${isMidTermReport() ? "" : feesNoticeHtml({ className: studentClass, session: session, term: term, admissionNo: admissionNo, name: studentName })}
 
             <footer class="report-footer">
-                <span>Student Academic Report</span>
+                <span>${isMidTermReport() ? "Mid-Term Assessment Report" : "Student Academic Report"}</span>
                 <span>${escapeHTML(term)} • ${escapeHTML(session)}</span>
             </footer>
 
